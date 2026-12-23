@@ -4,9 +4,6 @@ name: Restore VipsStitcher Project
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   restore:
     runs-on: ubuntu-latest
@@ -14,6 +11,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.RESTORE_TOKEN }}
 
       - name: Extract original project
         shell: bash
@@ -23,7 +22,7 @@ jobs:
           ZIP=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: ZIP file not found in repository root."
+            echo "ERROR: ZIP file not found."
             exit 1
           fi
 
@@ -32,17 +31,13 @@ jobs:
 
           PROJECT_ROOT="restored/VipsStitcher"
 
-          if [ ! -f "$PROJECT_ROOT/project.yml" ]; then
-            echo "ERROR: project.yml not found."
-            exit 1
-          fi
+          test -f "$PROJECT_ROOT/project.yml"
 
           for dir in Sources Dependencies Supporting ci docs LICENSES; do
-            if [ ! -d "$PROJECT_ROOT/$dir" ]; then
-              echo "ERROR: Missing directory: $dir"
-              exit 1
-            fi
+            test -d "$PROJECT_ROOT/$dir"
           done
+
+          test -f "$PROJECT_ROOT/.github/workflows/ios-build.yml"
 
           echo "Project structure verified."
 
@@ -53,8 +48,9 @@ jobs:
 
           cp -a restored/VipsStitcher /tmp/VipsStitcher
 
+          mkdir -p /tmp/restore-workflow
+
           if [ -f .github/workflows/unzip-project.yml ]; then
-            mkdir -p /tmp/restore-workflow
             cp .github/workflows/unzip-project.yml \
               /tmp/restore-workflow/unzip-project.yml
           fi
