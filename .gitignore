@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+*.xcresult
+*.ipa
+VipsStitcher.xcodeproj/
+
+# Produced by ci/build-vips-no-fftw.sh in CI; never commit generated binaries.
+Dependencies/vips-cocoa/Artifacts/vips.xcframework/
+
+__pycache__/
+*.pyc

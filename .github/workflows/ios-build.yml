@@ -1,0 +1,229 @@
+name: iOS Build (unsigned IPA)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Device-only, arm64 iOS build. macOS 26 image defaults to Xcode 26.6.
+    runs-on: macos-26
+    timeout-minutes: 240
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      XCODE_APP: /Applications/Xcode_26.6.app
+      RUNNER_TEMP: ${{ runner.temp }}
+      GITHUB_WORKSPACE: ${{ github.workspace }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26.6
+        run: |
+          set -euo pipefail
+          if [ ! -d "$XCODE_APP/Contents/Developer" ]; then
+            echo "ERROR: $XCODE_APP not found. Installed Xcode applications:" >&2
+            ls -d /Applications/Xcode* 2>/dev/null || true
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install xcodegen meson ninja cmake nasm pkg-config glib \
+            2>&1 | tee "$RUNNER_TEMP/logs/tools-install.log"
+          echo "--- tool versions ---"
+          xcodegen --version
+          meson --version
+          ninja --version
+          cmake --version | head -1
+
+      - name: Build no-FFTW vips.xcframework (iOS arm64 device only)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          bash ci/build-vips-no-fftw.sh \
+            "$RUNNER_TEMP/vips-cocoa" \
+            "$GITHUB_WORKSPACE/Dependencies/vips-cocoa/Artifacts/vips.xcframework" \
+            2>&1 | tee "$RUNNER_TEMP/logs/vips-build.log"
+          echo "--- artifact ---"
+          ls -lh "$GITHUB_WORKSPACE/Dependencies/vips-cocoa/Artifacts/vips.xcframework/ios-arm64/libvips.a"
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodegen generate --spec project.yml 2>&1 | tee "$RUNNER_TEMP/logs/xcodegen.log"
+          xcodebuild -list -project VipsStitcher.xcodeproj | tee "$RUNNER_TEMP/logs/xcodebuild-list.log"
+
+      - name: Resolve Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project VipsStitcher.xcodeproj \
+            -scheme VipsStitcher \
+            -resolvePackageDependencies \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            2>&1 | tee "$RUNNER_TEMP/logs/spm-resolve.log"
+
+      - name: Build Release for iOS arm64
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project VipsStitcher.xcodeproj \
+            -scheme VipsStitcher \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/logs/xcodebuild-build.log"
+
+      - name: Verify app and embedded VIPSKit
+        id: verify
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/VipsStitcher.app"
+          FRAMEWORK="$APP/Frameworks/VIPSKit.framework"
+          LOGS="$RUNNER_TEMP/logs"
+
+          test -d "$APP"
+          test -f "$APP/VipsStitcher"
+          test -x "$APP/VipsStitcher"
+          test -f "$FRAMEWORK/VIPSKit"
+          test -f "$FRAMEWORK/Info.plist"
+
+          echo "APP=$APP"
+          plutil -p "$APP/Info.plist" | tee "$LOGS/app-info.txt"
+
+          # Exactly one embedded framework: VIPSKit. No duplicate libvips framework.
+          FRAMEWORK_LIST="$(find "$APP" -type d -name '*.framework' | sort)"
+          echo "$FRAMEWORK_LIST" | tee "$LOGS/frameworks.txt"
+          FRAMEWORK_COUNT="$(echo "$FRAMEWORK_LIST" | sed '/^$/d' | wc -l | tr -d ' ')"
+          test "$FRAMEWORK_COUNT" -eq 1
+          if find "$APP" -type d -name 'vips.framework' | grep -q .; then
+            echo "ERROR: a second vips.framework was embedded" >&2
+            exit 1
+          fi
+
+          # Device arm64 only; not a simulator build.
+          lipo -info "$APP/VipsStitcher" | tee "$LOGS/lipo-app.txt"
+          lipo -info "$FRAMEWORK/VIPSKit" | tee "$LOGS/lipo-vipskit.txt"
+          grep -q 'arm64' "$LOGS/lipo-app.txt"
+          grep -q 'arm64' "$LOGS/lipo-vipskit.txt"
+
+          # Deployment target and platform.
+          xcrun vtool -show-build "$APP/VipsStitcher" | tee "$LOGS/vtool-app.txt"
+          MINOS="$(awk '/minos/{print $2; exit}' "$LOGS/vtool-app.txt")"
+          echo "MINOS=$MINOS"
+          case "$MINOS" in
+            15.*) ;;
+            *) echo "ERROR: unexpected minimum iOS version: $MINOS" >&2; exit 1 ;;
+          esac
+          grep -Eiq 'platform[[:space:]]+(IOS|ios)' "$LOGS/vtool-app.txt"
+
+          # Dynamic dependencies: VIPSKit must be linked from the embedded framework,
+          # and there must be no separate libvips dylib.
+          otool -L "$APP/VipsStitcher" | tee "$LOGS/otool-app.txt"
+          grep -q '@rpath/VIPSKit.framework/VIPSKit' "$LOGS/otool-app.txt"
+          if grep -Eiq 'libvips|vips\.framework' "$LOGS/otool-app.txt"; then
+            echo "ERROR: app links a second libvips/vips framework" >&2
+            exit 1
+          fi
+
+          otool -L "$FRAMEWORK/VIPSKit" | tee "$LOGS/otool-vipskit.txt"
+          if grep -Eiq 'libvips|/vips\.framework' "$LOGS/otool-vipskit.txt"; then
+            echo "ERROR: VIPSKit links libvips dynamically" >&2
+            exit 1
+          fi
+
+          # The static binary must not contain FFTW/HEIF/dav1d code.
+          nm -gU "$FRAMEWORK/VIPSKit" > "$LOGS/nm-vipskit.txt" 2>/dev/null || true
+          if grep -Eiq 'fftw_|heif_context_alloc|dav1d_' "$LOGS/nm-vipskit.txt"; then
+            echo "ERROR: forbidden FFTW/HEIF/dav1d symbols in VIPSKit" >&2
+            exit 1
+          fi
+          if grep -q '_vips_init' "$LOGS/nm-vipskit.txt"; then
+            echo "OK: VIPSKit exports a libvips symbol"
+          else
+            echo "NOTE: no exported _vips_init symbol (binary may be stripped); build itself linked libvips"
+          fi
+
+          echo "VERIFY_OK=1" >> "$GITHUB_ENV"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/VipsStitcher.app"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          IPA="$RUNNER_TEMP/VipsStitcher-$VERSION-unsigned.ipa"
+          PKG="$RUNNER_TEMP/pkg"
+
+          rm -rf "$PKG" "$IPA"
+          mkdir -p "$PKG/Payload"
+          cp -R "$APP" "$PKG/Payload/VipsStitcher.app"
+          rm -rf "$PKG/Payload/VipsStitcher.app/_CodeSignature" \
+                 "$PKG/Payload/VipsStitcher.app/embedded.mobileprovision"
+
+          (cd "$PKG" && zip -qry "$IPA" Payload)
+          ls -lh "$IPA" | tee "$RUNNER_TEMP/logs/ipa-size.txt"
+          unzip -l "$IPA" | tee "$RUNNER_TEMP/logs/ipa-contents.txt"
+
+          unzip -l "$IPA" | grep -q 'Payload/VipsStitcher.app/VipsStitcher'
+          unzip -l "$IPA" | grep -q 'Payload/VipsStitcher.app/Frameworks/VIPSKit.framework/VIPSKit'
+          unzip -l "$IPA" | grep -q 'Payload/VipsStitcher.app/Info.plist'
+
+          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+          echo "IPA_NAME=$(basename "$IPA")" >> "$GITHUB_ENV"
+
+          {
+            echo "## VipsStitcher unsigned IPA"
+            echo ""
+            echo "- IPA: \`$(basename "$IPA")\`"
+            echo "- Version: \`$VERSION\`"
+            echo "- Bundle ID: \`com.example.VipsStitcher\`"
+            echo "- Build: Release, iOS arm64 device, unsigned"
+            echo "- Embedded framework: \`VIPSKit.framework\` only"
+            echo "- libvips: self-built from vips-cocoa v8.18.0, **FFTW disabled**, device arm64 only"
+            echo "- Deployment target: iOS 15.0"
+            echo ""
+            echo "SideStore must re-sign this IPA on device."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unsigned IPA
+        if: env.VERIFY_OK == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VipsStitcher-unsigned-ipa
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+          retention-days: 7

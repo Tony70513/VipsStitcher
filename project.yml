@@ -1,0 +1,61 @@
+name: VipsStitcher
+
+options:
+  minimumXcodeGenVersion: "2.49.1"
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+packages:
+  VIPSKit:
+    path: Dependencies/VIPSKit
+
+targets:
+  VipsStitcher:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Sources/VipsStitcher
+      - path: Supporting/Assets.xcassets
+      - path: LICENSES
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: VIPSKit
+        product: VIPSKit
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.VipsStitcher
+        PRODUCT_NAME: VipsStitcher
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Supporting/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        DEVELOPMENT_TEAM: ""
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        SWIFT_EMIT_LOC_STRINGS: NO
+
+schemes:
+  VipsStitcher:
+    build:
+      targets:
+        VipsStitcher: all
+    run:
+      config: Debug
+    archive:
+      config: Release
