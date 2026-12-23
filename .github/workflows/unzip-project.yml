@@ -1,0 +1,64 @@
+
+name: Unzip VipsStitcher Project
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p restored
+
+          mapfile -t zips < <(find . -maxdepth 1 -type f -iname '*.zip')
+
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "Expected exactly one ZIP in repository root."
+            printf '%s\n' "${zips[@]}"
+            exit 1
+          fi
+
+          python3 - "${zips[0]}" <<'PY'
+          import sys, zipfile, pathlib
+
+          archive = pathlib.Path(sys.argv[1])
+          target = pathlib.Path("restored").resolve()
+
+          with zipfile.ZipFile(archive) as z:
+              for item in z.infolist():
+                  name = item.filename
+                  path = pathlib.PurePosixPath(name)
+
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Unsafe ZIP path: {name}")
+
+                  destination = (target / pathlib.Path(*path.parts)).resolve()
+                  if destination != target and target not in destination.parents:
+                      raise SystemExit(f"Unsafe destination: {name}")
+
+              z.extractall(target)
+
+          print("ZIP extraction completed.")
+          PY
+
+      - name: Show extracted structure
+        run: |
+          find restored -maxdepth 5 -print | sort
+
+      - name: Verify project files
+        run: |
+          find restored -name project.yml -print
+          find restored -name ios-build.yml -print
+          find restored -name VipsStitcherApp.swift -print
