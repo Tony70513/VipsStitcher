@@ -15,6 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      
       - name: Find and extract ZIP
         shell: bash
         run: |
@@ -22,11 +23,15 @@ jobs:
 
           mkdir -p restored
 
-          mapfile -t zips < <(find . -maxdepth 1 -type f -iname '*.zip')
+          mapfile -t zips < <(find . \
+            -path './.git' -prune -o \
+            -type f -iname '*.zip' -print)
+
+          echo "Found ZIP files:"
+          printf '%s\n' "${zips[@]}"
 
           if [ "${#zips[@]}" -ne 1 ]; then
-            echo "Expected exactly one ZIP in repository root."
-            printf '%s\n' "${zips[@]}"
+            echo "Expected exactly one ZIP file."
             exit 1
           fi
 
@@ -38,20 +43,20 @@ jobs:
 
           with zipfile.ZipFile(archive) as z:
               for item in z.infolist():
-                  name = item.filename
-                  path = pathlib.PurePosixPath(name)
-
+                  path = pathlib.PurePosixPath(item.filename)
                   if path.is_absolute() or ".." in path.parts:
-                      raise SystemExit(f"Unsafe ZIP path: {name}")
+                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
 
                   destination = (target / pathlib.Path(*path.parts)).resolve()
                   if destination != target and target not in destination.parents:
-                      raise SystemExit(f"Unsafe destination: {name}")
+                      raise SystemExit(f"Unsafe destination: {item.filename}")
 
               z.extractall(target)
 
           print("ZIP extraction completed.")
           PY
+
+
 
       - name: Show extracted structure
         run: |
