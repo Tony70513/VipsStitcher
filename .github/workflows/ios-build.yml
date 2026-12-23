@@ -1,3 +1,4 @@
+
 name: iOS Build (unsigned IPA)
 
 on:
@@ -12,7 +13,6 @@ concurrency:
 
 jobs:
   build:
-    # Device-only, arm64 iOS build. macOS 26 image defaults to Xcode 26.6.
     runs-on: macos-26
     timeout-minutes: 240
 
@@ -22,8 +22,6 @@ jobs:
 
     env:
       XCODE_APP: /Applications/Xcode_26.6.app
-      RUNNER_TEMP: ${{ runner.temp }}
-      GITHUB_WORKSPACE: ${{ github.workspace }}
 
     steps:
       - name: Checkout
@@ -116,7 +114,6 @@ jobs:
           echo "APP=$APP"
           plutil -p "$APP/Info.plist" | tee "$LOGS/app-info.txt"
 
-          # Exactly one embedded framework: VIPSKit. No duplicate libvips framework.
           FRAMEWORK_LIST="$(find "$APP" -type d -name '*.framework' | sort)"
           echo "$FRAMEWORK_LIST" | tee "$LOGS/frameworks.txt"
           FRAMEWORK_COUNT="$(echo "$FRAMEWORK_LIST" | sed '/^$/d' | wc -l | tr -d ' ')"
@@ -126,13 +123,11 @@ jobs:
             exit 1
           fi
 
-          # Device arm64 only; not a simulator build.
           lipo -info "$APP/VipsStitcher" | tee "$LOGS/lipo-app.txt"
           lipo -info "$FRAMEWORK/VIPSKit" | tee "$LOGS/lipo-vipskit.txt"
           grep -q 'arm64' "$LOGS/lipo-app.txt"
           grep -q 'arm64' "$LOGS/lipo-vipskit.txt"
 
-          # Deployment target and platform.
           xcrun vtool -show-build "$APP/VipsStitcher" | tee "$LOGS/vtool-app.txt"
           MINOS="$(awk '/minos/{print $2; exit}' "$LOGS/vtool-app.txt")"
           echo "MINOS=$MINOS"
@@ -142,8 +137,6 @@ jobs:
           esac
           grep -Eiq 'platform[[:space:]]+(IOS|ios)' "$LOGS/vtool-app.txt"
 
-          # Dynamic dependencies: VIPSKit must be linked from the embedded framework,
-          # and there must be no separate libvips dylib.
           otool -L "$APP/VipsStitcher" | tee "$LOGS/otool-app.txt"
           grep -q '@rpath/VIPSKit.framework/VIPSKit' "$LOGS/otool-app.txt"
           if grep -Eiq 'libvips|vips\.framework' "$LOGS/otool-app.txt"; then
@@ -157,7 +150,6 @@ jobs:
             exit 1
           fi
 
-          # The static binary must not contain FFTW/HEIF/dav1d code.
           nm -gU "$FRAMEWORK/VIPSKit" > "$LOGS/nm-vipskit.txt" 2>/dev/null || true
           if grep -Eiq 'fftw_|heif_context_alloc|dav1d_' "$LOGS/nm-vipskit.txt"; then
             echo "ERROR: forbidden FFTW/HEIF/dav1d symbols in VIPSKit" >&2
