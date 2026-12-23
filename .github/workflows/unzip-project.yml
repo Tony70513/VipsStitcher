@@ -1,5 +1,5 @@
 
-name: Unzip VipsStitcher Project
+name: Restore VipsStitcher Project
 
 on:
   workflow_dispatch:
@@ -8,62 +8,92 @@ permissions:
   contents: write
 
 jobs:
-  unzip:
+  restore:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      
-      - name: Find and extract ZIP
+      - name: Extract original project
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p restored
+          ZIP=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
 
-          mapfile -t zips < <(find . \
-            -path './.git' -prune -o \
-            -type f -iname '*.zip' -print)
-
-          echo "Found ZIP files:"
-          printf '%s\n' "${zips[@]}"
-
-          if [ "${#zips[@]}" -ne 1 ]; then
-            echo "Expected exactly one ZIP file."
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: ZIP file not found in repository root."
             exit 1
           fi
 
-          python3 - "${zips[0]}" <<'PY'
-          import sys, zipfile, pathlib
+          mkdir -p restored
+          unzip -q "$ZIP" -d restored
 
-          archive = pathlib.Path(sys.argv[1])
-          target = pathlib.Path("restored").resolve()
+          PROJECT_ROOT="restored/VipsStitcher"
 
-          with zipfile.ZipFile(archive) as z:
-              for item in z.infolist():
-                  path = pathlib.PurePosixPath(item.filename)
-                  if path.is_absolute() or ".." in path.parts:
-                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
+          if [ ! -f "$PROJECT_ROOT/project.yml" ]; then
+            echo "ERROR: project.yml not found."
+            exit 1
+          fi
 
-                  destination = (target / pathlib.Path(*path.parts)).resolve()
-                  if destination != target and target not in destination.parents:
-                      raise SystemExit(f"Unsafe destination: {item.filename}")
+          for dir in Sources Dependencies Supporting ci docs LICENSES; do
+            if [ ! -d "$PROJECT_ROOT/$dir" ]; then
+              echo "ERROR: Missing directory: $dir"
+              exit 1
+            fi
+          done
 
-              z.extractall(target)
+          echo "Project structure verified."
 
-          print("ZIP extraction completed.")
-          PY
-
-
-
-      - name: Show extracted structure
+      - name: Prepare project files
+        shell: bash
         run: |
-          find restored -maxdepth 5 -print | sort
+          set -euo pipefail
 
-      - name: Verify project files
+          cp -a restored/VipsStitcher /tmp/VipsStitcher
+
+          if [ -f .github/workflows/unzip-project.yml ]; then
+            mkdir -p /tmp/restore-workflow
+            cp .github/workflows/unzip-project.yml \
+              /tmp/restore-workflow/unzip-project.yml
+          fi
+
+      - name: Restore into a new branch
+        shell: bash
         run: |
-          find restored -name project.yml -print
-          find restored -name ios-build.yml -print
-          find restored -name VipsStitcherApp.swift -print
+          set -euo pipefail
+
+          git switch -C restore/project-layout
+
+          find . -mindepth 1 -maxdepth 1 \
+            ! -name ".git" -exec rm -rf {} +
+
+          cp -a /tmp/VipsStitcher/. .
+
+          if [ -f /tmp/restore-workflow/unzip-project.yml ]; then
+            mkdir -p .github/workflows
+            cp /tmp/restore-workflow/unzip-project.yml \
+              .github/workflows/unzip-project.yml
+          fi
+
+          test -f project.yml
+          test -f .github/workflows/ios-build.yml
+          test -f Sources/VipsStitcher/App/VipsStitcherApp.swift
+
+          echo "Restored project structure:"
+          find . -maxdepth 3 -print | sort
+
+      - name: Commit and push
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          git commit -m "Restore VipsStitcher project structure"
+
+          git push --force origin HEAD:restore/project-layout
