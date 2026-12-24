@@ -61,11 +61,22 @@ for forbidden in 'fftw_' 'heif_context_alloc' 'dav1d_'; do
   fi
 done
 
-if ar -t "$LIB" | grep -Eiq 'fftw|heif|dav1d'; then
-  echo "ERROR: forbidden object file name in libvips.a" >&2
-  ar -t "$LIB" | grep -Ei 'fftw|heif|dav1d' >&2
-  exit 1
-fi
+# Object filenames are not proof of linked functionality.
+# Verify actual defined and unresolved symbols instead.
+nm -gU "$LIB" > "$SRC/build/nm-libvips-defined.txt"
+nm -u "$LIB" > "$SRC/build/nm-libvips-undefined.txt"
+
+for forbidden in 'fftw_' 'heif_' 'dav1d_'; do
+  if grep -Eiq "_?${forbidden}" \
+    "$SRC/build/nm-libvips-defined.txt" \
+    "$SRC/build/nm-libvips-undefined.txt"; then
+    echo "ERROR: forbidden symbol matching '$forbidden' found in libvips.a" >&2
+    grep -Ein "_?${forbidden}" \
+      "$SRC/build/nm-libvips-defined.txt" \
+      "$SRC/build/nm-libvips-undefined.txt" >&2 || true
+    exit 1
+  fi
+done
 
 if [ -d "$SRC/build/staging/fftw" ] || [ -d "$SRC/build/staging/libheif" ] || [ -d "$SRC/build/staging/dav1d" ]; then
   echo "ERROR: forbidden library was built into staging" >&2
